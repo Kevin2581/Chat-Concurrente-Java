@@ -1,114 +1,180 @@
-package concurrentChat;
+package Handlers;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.PrintWriter;
+import java.io.*;
 import java.net.Socket;
-import java.util.List;
+import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+import java.util.Set;
 
-/**
- * Clase: ClientHandler
- * Autor: Kevin del Jesús González Maas
- *
- * Descripción:
- * Esta clase maneja a cada cliente conectado al servidor.
- * Se ejecuta en un hilo independiente por cliente, y se encarga de:
- *  - Recibir los mensajes que el cliente envía.
- *  - Procesar comandos (cambio de nombre, mensaje global o privado).
- *  - Enviar mensajes a otros clientes.
- *
- * Comandos implementados:
- *  - change-userName [nuevoNombre] → cambia el nombre del usuario.
- *  - send-msg [usuarioDestino] [mensaje] → envía mensaje privado.
- *  - global-msg [mensaje] → envía mensaje a todos los usuarios conectados.
- */
 public class ClientHandler implements Runnable {
-    private Socket socket;
-    private BufferedReader input;
-    private PrintWriter output;
-    private String userName = "Anonimo";
-    private List<ClientHandler> clients;
 
-    public ClientHandler(Socket socket, List<ClientHandler> clients) {
-        this.socket = socket;
-        this.clients = clients;
-        try {
-            input = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            output = new PrintWriter(socket.getOutputStream(), true);
-        } catch (IOException e) {
-            System.err.println("❌ Error al inicializar cliente: " + e.getMessage());
-        }
+    private final Socket socketDelCliente;
+    private final Set<ClientHandler> listaClientes;
+    private BufferedReader lector;
+    private PrintWriter escritor;
+    private String nombreDeUsuario = "Anonimo";
+
+    public ClientHandler(Socket clientSocket, Set<ClientHandler> clients) {
+        this.socketDelCliente = clientSocket;
+        this.listaClientes = clients;
     }
 
     @Override
     public void run() {
         try {
-            String mensaje;
-            // Escucha constante de mensajes provenientes del cliente
-            while ((mensaje = input.readLine()) != null) {
+            // --- Inicialización de I/O con codificación UTF-8 ---
+            lector = new BufferedReader(
+                    new InputStreamReader(socketDelCliente.getInputStream(), StandardCharsets.UTF_8));
+            escritor = new PrintWriter(
+                    new OutputStreamWriter(socketDelCliente.getOutputStream(), StandardCharsets.UTF_8), true);
 
-                // Comando: cambio de nombre de usuario
-                if (mensaje.startsWith("change-userName")) {
-                    String[] partes = mensaje.split(" ", 2);
-                    if (partes.length == 2) {
-                        String oldName = userName;
-                        userName = partes[1];
-                        sendToAll("🔁 " + oldName + " ahora se llama " + userName);
-                    }
-                }
+            // --- Proceso de Bienvenida ---
+            enviarMensaje("Conexión establecida. Usa /exit para salir.");
+            enviarMensaje("Introduce tu nombre de usuario:");
 
-                // Comando: mensaje privado
-                else if (mensaje.startsWith("send-msg")) {
-                    String[] partes = mensaje.split(" ", 3);
-                    if (partes.length == 3) {
-                        String targetUser = partes[1];
-                        String msg = partes[2];
-                        sendPrivateMessage(targetUser, msg);
-                    }
-                }
-
-                // Comando: mensaje global
-                else if (mensaje.startsWith("global-msg")) {
-                    String[] partes = mensaje.split(" ", 2);
-                    if (partes.length == 2) {
-                        sendToAll("🌍 [" + userName + "]: " + partes[1]);
-                    }
-                }
-
-                // Mensaje común (sin comando)
-                else {
-                    sendToAll("💬 [" + userName + "]: " + mensaje);
-                }
+            nombreDeUsuario = lector.readLine();
+            if (nombreDeUsuario == null || nombreDeUsuario.trim().isEmpty()) {
+                nombreDeUsuario = "Anonimo_" + System.currentTimeMillis() % 1000;
             }
-        } catch (IOException e) {
-            System.out.println("❌ Cliente desconectado: " + userName);
+            System.err.println(nombreDeUsuario + " se ha unido al chat.");
+
+            // --- Bucle principal de procesamiento de comandos ---
+            String lineaEntrante;
+            while ((lineaEntrante = lector.readLine()) != null) {
+                if (lineaEntrante.equalsIgnoreCase("/exit")) {
+                    break;
+                }
+                procesarComando(lineaEntrante);
+            }
+
+        } catch (IOException ex) {
+            System.err.println("Conexión perdida con " + nombreDeUsuario + ": " + ex.getMessage());
         } finally {
+            // --- Limpieza de recursos ---
             try {
-                clients.remove(this);
-                socket.close();
+                socketDelCliente.close();
             } catch (IOException e) {
-                System.err.println("Error cerrando socket del cliente.");
+                e.printStackTrace();
+            } finally {
+                // Se remueve al cliente de la lista y se notifica en consola
+                listaClientes.remove(this);
+                System.err.println(nombreDeUsuario + " se ha desconectado.");
+                // Opcional: Notificar a todos que el usuario se fue
+                // broadcast("[Sistema]: " + nombreDeUsuario + " ha abandonado el chat.", true);
             }
         }
     }
 
-    /** Envía un mensaje a todos los clientes conectados */
-    private void sendToAll(String mensaje) {
-        for (ClientHandler client : clients) {
-            client.output.println(mensaje);
+    /**
+     * Método central que parsea la entrada del usuario y delega al método
+     * correspondiente.
+     * * @param lineaEntrante El comando completo escrito por el usuario.
+     */
+    private void procesarComando(String lineaEntrante) {
+        String[] partes = lineaEntrante.trim().split(" ", 2);
+        String comando = partes[0].toLowerCase();
+        String argumentos = (partes.length > 1) ? partes[1] : "";
+
+        switch (comando) {
+            case "/change-username":
+                procesarCambioNombre(argumentos);
+                break;
+            case "/send-msg":
+                procesarMensajePrivado(argumentos);
+                break;
+            case "/global-msg":
+                procesarMensajeGlobal(argumentos);
+                break;
+            default:
+                enviarMensaje("Comando no reconocido: " + comando);
         }
     }
 
-    /** Envía un mensaje privado a un usuario específico */
-    private void sendPrivateMessage(String targetUser, String mensaje) {
-        for (ClientHandler client : clients) {
-            if (client.userName.equalsIgnoreCase(targetUser)) {
-                client.output.println("📩 (Privado de " + userName + "): " + mensaje);
-                this.output.println("📤 (Privado a " + targetUser + "): " + mensaje);
-                return;
-            }
+    /**
+     * Cambia el nombre de usuario.
+     * * @param nuevoNombre Los argumentos del comando (el nuevo nombre).
+     */
+    private void procesarCambioNombre(String nuevoNombre) {
+        if (nuevoNombre.isEmpty()) {
+            enviarMensaje("Uso: /change-userName nuevoNombre");
+            return;
         }
-        this.output.println("⚠️ Usuario no encontrado: " + targetUser);
+
+        String nombrePrevio = nombreDeUsuario;
+        nombreDeUsuario = nuevoNombre;
+        enviarMensaje("Tu nombre de usuario ahora es: " + nombreDeUsuario);
+
+        // Notifica a todos los demás usando el helper 'broadcast'
+        broadcast(nombrePrevio + " ahora se llama " + nombreDeUsuario, true);
+    }
+
+    /**
+     * Envía un mensaje privado a un usuario específico.
+     * * @param argumentos Los argumentos (usuario + mensaje).
+     */
+    private void procesarMensajePrivado(String argumentos) {
+        String[] partes = argumentos.split(" ", 2);
+        if (partes.length < 2) {
+            enviarMensaje("Uso: /send-msg usuario mensaje");
+            return;
+        }
+
+        String nombreDestino = partes[0];
+        String mensaje = partes[1];
+
+        // Misma lógica de búsqueda con Optional
+        Optional<ClientHandler> receptor = listaClientes.stream()
+                .filter(cliente -> cliente.nombreDeUsuario.equalsIgnoreCase(nombreDestino))
+                .findFirst();
+
+        if (receptor.isPresent()) {
+            receptor.get().enviarMensaje("[Privado de " + nombreDeUsuario + "]: " + mensaje);
+        } else {
+            enviarMensaje("Usuario " + nombreDestino + " no está en línea o no existe.");
+        }
+    }
+
+    /**
+     * Envía un mensaje a todos los demás usuarios.
+     * * @param mensaje El mensaje a enviar.
+     */
+    private void procesarMensajeGlobal(String mensaje) {
+        if (mensaje.isEmpty()) {
+            enviarMensaje("Uso: /global-msg mensaje");
+            return;
+        }
+
+        String mensajeFormateado = "[Global de " + nombreDeUsuario + "]: " + mensaje;
+
+        // Refactorizado para usar el helper 'broadcast' y contar los recibidores
+        long conteo = listaClientes.stream()
+                .filter(cliente -> cliente != this)
+                .peek(cliente -> cliente.enviarMensaje(mensajeFormateado))
+                .count();
+
+        enviarMensaje("Mensaje global enviado a " + conteo + " usuarios.");
+    }
+
+    // --- MÉTODOS HELPER ---
+
+    /**
+     * Envía un mensaje (String) a este cliente.
+     * * @param mensaje El texto a enviar.
+     */
+    private void enviarMensaje(String mensaje) {
+        if (escritor != null) {
+            escritor.println(mensaje);
+        }
+    }
+
+    /**
+     * Envía un mensaje a múltiples clientes en la lista.
+     * * @param mensaje   El texto a enviar.
+     * @param excluirse Si es true, no se envía el mensaje a este mismo cliente.
+     */
+    private void broadcast(String mensaje, boolean excluirse) {
+        listaClientes.stream()
+                .filter(cliente -> !excluirse || cliente != this)
+                .forEach(cliente -> cliente.enviarMensaje(mensaje));
     }
 }

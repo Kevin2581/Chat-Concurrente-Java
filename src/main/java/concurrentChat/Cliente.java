@@ -1,70 +1,114 @@
 package concurrentChat;
 
-import java.io.BufferedReader;
+import Handlers.WriteHandler;
+import Handlers.ReadHandler;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.PrintWriter;
 import java.net.Socket;
 import java.util.Scanner;
 
-/**
- * Clase: Cliente
- * Autor: Kevin del Jesús González Maas
- *
- * Descripción:
- * Este archivo representa al cliente que se conecta al servidor.
- * Permite enviar mensajes (globales o privados) y cambiar el nombre de usuario.
- * Escucha constantemente los mensajes que llegan desde el servidor.
- *
- * Comandos disponibles:
- *  - change-userName [nuevoNombre]
- *  - send-msg [usuarioDestino] [mensaje]
- *  - global-msg [mensaje]
- *
- * Ejemplo de ejecución:
- *  java concurrentChat.Cliente
- */
 public class Cliente {
+
+    // --- Variables de Instancia ---
+    // Se mueven las variables estáticas a variables de instancia
+    private int puertoDestino = 8080;
+    private String hostDestino = "localhost";
+    private Socket socketConexion = null;
+
+    /**
+     * El método main ahora solo sirve como punto de entrada
+     * para instanciar y ejecutar el cliente.
+     */
     public static void main(String[] args) {
-        try (Scanner scanner = new Scanner(System.in)) {
-            System.out.print("🌐 Ingresa la dirección del servidor (ejemplo: localhost): ");
-            String servidor = scanner.nextLine();
+        // Se crea una instancia de Cliente y se llama a su método de inicio
+        new Cliente().iniciar();
+    }
 
-            System.out.print("🔢 Ingresa el puerto (ejemplo: 5000): ");
-            int puerto = Integer.parseInt(scanner.nextLine());
+    /**
+     * Método de instancia que contiene la lógica principal del cliente.
+     */
+    public void iniciar() {
+        // Se crea UN solo scanner para la configuración inicial.
+        // IMPORTANTE: NO se usa try-with-resources para no cerrar System.in.
+        // Si System.in se cierra, WriteHandler no podrá leer el teclado.
+        Scanner lectorComandos = new Scanner(System.in);
 
-            Socket socket = new Socket(servidor, puerto);
-            System.out.println("✅ Conectado al servidor en " + servidor + ":" + puerto);
+        System.out.println("Comando: ");
+        String comandoInput = lectorComandos.nextLine();
 
-            BufferedReader input = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            PrintWriter output = new PrintWriter(socket.getOutputStream(), true);
+        // Se mantiene la lógica original de "start-conection"
+        if (comandoInput.equalsIgnoreCase("start-conection")) {
+            this.socketConexion = conectar(lectorComandos);
+        } else {
+            System.err.println("Comando no válido. Saliendo.");
+            return;
+        }
 
-            // Hilo para escuchar los mensajes del servidor
-            Thread recibir = new Thread(() -> {
-                try {
-                    String mensaje;
-                    while ((mensaje = input.readLine()) != null) {
-                        System.out.println(mensaje);
-                    }
-                } catch (IOException e) {
-                    System.out.println("❌ Conexión cerrada por el servidor.");
-                }
-            });
-            recibir.start();
+        // Si la conexión falló (retornó null), se termina el programa.
+        if (this.socketConexion == null) {
+            System.err.println("No se pudo establecer la conexión. Saliendo.");
+            return;
+        }
 
-            // Bucle para enviar mensajes al servidor
-            System.out.println("\n📜 Comandos disponibles:");
-            System.out.println("   change-userName [nuevoNombre]");
-            System.out.println("   send-msg [usuarioDestino] [mensaje]");
-            System.out.println("   global-msg [mensaje]");
-            System.out.println("   Escribe tu mensaje directamente para hablar en global.\n");
+        System.out.println("--- Conexión exitosa ---");
+        System.out.println("Escribe tus mensajes y presiona Enter.");
+        System.out.println("Comandos disponibles: /global-msg, /send-msg, /change-username, /exit");
 
-            while (true) {
-                String mensaje = scanner.nextLine();
-                output.println(mensaje);
-            }
-        } catch (IOException e) {
-            System.err.println("❌ Error al conectar con el servidor: " + e.getMessage());
+        // --- Iniciar hilos de lectura y escritura ---
+        // (Se asume que las clases ReadHandler y WriteHandler existen)
+        try {
+            // Pasamos el socket a los Handlers
+            WriteHandler writer = new WriteHandler(this.socketConexion);
+            ReadHandler reader = new ReadHandler(this.socketConexion);
+
+            Thread hiloEscritor = new Thread(writer);
+            Thread hiloLector = new Thread(reader);
+
+            hiloEscritor.start();
+            hiloLector.start();
+
+            // Esperamos a que el hilo de lectura termine (p.ej., el servidor se cierra o /exit)
+            hiloLector.join();
+            
+            // Una vez que el lector termina, cerramos el escritor y el socket
+            // (Esto asume que WriteHandler detectará el socket cerrado y terminará)
+            hiloEscritor.interrupt(); // Interrumpir el escritor si está esperando entrada
+            this.socketConexion.close();
+
+        } catch (IOException ex) {
+            System.err.println("Error en la comunicación: " + ex.getMessage());
+        } catch (InterruptedException ex) {
+            System.err.println("Hilo de lectura interrumpido.");
+        } finally {
+             System.out.println("Cliente desconectado.");
+        }
+    }
+
+    /**
+     * Intenta establecer la conexión con el servidor.
+     * * @param lectorDatos El Scanner (ya abierto) para leer la IP y el puerto.
+     * @return El Socket conectado, o null si la conexión falla.
+     */
+    private Socket conectar(Scanner lectorDatos) {
+        try {
+            System.out.print("Introduce la IP del servidor (ej. localhost): ");
+            hostDestino = lectorDatos.nextLine().trim();
+
+            System.out.print("Introduce el puerto (ej. 8080): ");
+            puertoDestino = Integer.parseInt(lectorDatos.nextLine().trim());
+
+            Socket socket = new Socket(hostDestino, puertoDestino);
+            System.out.println("Estableciendo conexión con " + hostDestino + ":" + puertoDestino + "...");
+            return socket;
+
+        } catch (IOException ex) {
+            System.err.println("Error al conectar: " + ex.getMessage());
+            return null;
+        } catch (NumberFormatException ex) {
+            System.err.println("Error: El puerto debe ser un número.");
+            return null;
+        } catch (IllegalArgumentException ex) {
+             System.err.println("Error: Puerto fuera de rango.");
+             return null;
         }
     }
 }
